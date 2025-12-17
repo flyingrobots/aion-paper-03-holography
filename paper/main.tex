@@ -1,0 +1,592 @@
+\documentclass{aion}
+
+\input{macros}
+\input{diagrams}
+
+% ------------------------------------------------------------
+% Metadata for this paper
+% ------------------------------------------------------------
+\renewcommand{\papertitle}{WARP Graphs: Computational Holography \& Provenance Payloads}
+\renewcommand{\papernumber}{Paper III}
+\renewcommand{\paperdate}{December 2025}
+\renewcommand{\paperdoi}{10.5281/zenodo.17963669}
+
+\renewcommand{\paperauthor}{James Ross}
+\renewcommand{\paperaffiliation}{Independent Researcher}
+\renewcommand{\paperorcid}{0009-0006-0025-7801}
+
+% ------------------------------------------------------------
+% Local notation
+% ------------------------------------------------------------
+\newcommand{\Apply}{\mathsf{Apply}}
+\newcommand{\Recon}{\mathsf{Recon}}
+\newcommand{\Final}{\mathsf{final}}
+\newcommand{\xRightarrow}[1]{\xrightarrow{#1}}
+\newcommand{\dom}{\mathsf{dom}}
+\newcommand{\cod}{\mathsf{cod}}
+\newcommand{\Payload}{\mathsf{Payload}}
+\newcommand{\Vol}{\mathsf{Vol}}
+\newcommand{\Bdry}{\mathsf{Bdry}}
+\newcommand{\WState}{\mathsf{WState}}
+\newcommand{\Labels}{\mathsf{Labels}}
+\newcommand{\tick}{\mathsf{tick}}
+
+\begin{document}
+
+\AIONFrontMatter{
+We formalise \emph{computational holography}: for a deterministic computation, the full interior derivation volume is recoverable from a compact boundary representation.
+For deterministic WARP worldlines, we take the boundary to be an initial state together with a \emph{provenance payload} $P=(\mu_0,\ldots,\mu_{n-1})$, an ordered sequence of \emph{tick patches} that deterministically advance the state tick-by-tick.
+We define the induced provenance graph, prove backward provenance completeness, and show that the boundary encoding $(U_0,P)$ uniquely reconstructs the interior computation (up to isomorphism).
+We introduce the \emph{Boundary Transition Record} (BTR) as a concrete, tamper-evident packaging format for boundary data.
+We then develop \emph{slicing}, which materialises only the causal cone required for a target value, and \emph{prefix forks}, which support Git-style branching of worldlines under content-addressed storage.
+Finally, we introduce \emph{wormholes}: single edges that compress multi-tick segments while preserving full provenance.
+}
+
+
+
+\section{Introduction}
+Papers~I--II~\cite{Ros25a,Ros25b} established a deterministic operational semantics for WARP graphs:
+executions are \emph{worldlines} $U_0 \Rightarrow U_1 \Rightarrow \cdots \Rightarrow U_n$ in which
+each tick has a unique committed outcome once its tick patch is fixed.
+Building on \emph{WARP Graphs: A Worldline Algebra for Recursive Provenance} (Paper~I) and
+\emph{WARP Graphs: Canonical State Evolution and Deterministic Worldlines} (Paper~II),
+this paper isolates the minimal boundary artefact required for replay, audit, and partial
+materialisation of finite worldline segments.
+
+The boundary artefact is a \emph{provenance payload}
+\[
+P=(\mu_0,\ldots,\mu_{n-1}),
+\]
+an ordered sequence of \emph{tick patches} (short: \emph{patches}).
+Each patch $\mu_i$ is the finite ``Git-like'' patch needed to advance $U_i$ to $U_{i+1}$ in a deterministic manner.
+The payload is linear across ticks, while each tick patch may additionally carry an internal \emph{tick trace} $\rho$ (a poset) that explains within-tick scheduling choices (cf.\ Paper~II); this paper only relies on the existence of a deterministic \textsc{Apply} operation.
+
+With the payload in hand, we build two related objects:
+(i) the \emph{provenance graph} $\mathbb{P}$ induced by declared patch inputs/outputs, and
+(ii) for any value $v$, its \emph{derivation graph} $D(v)$, the backward causal cone of $v$ within $\mathbb{P}$.
+Computational holography is then the statement that the boundary encoding $(U_0,P)$ is information-complete for the interior volume: it can be reconstructed uniquely (up to the notion of isomorphism already fixed for states in $\WState$).
+
+To anchor the boundary encoding in a concrete, auditable format, we introduce \emph{Boundary Transition Records} (BTRs): tamper-evident packages that bind initial state, payload, and authentication into a single verifiable artefact.
+
+Building on holography, we develop \emph{slicing}: the ability to materialise only the causal cone required for a specific output value, reducing bandwidth and verification cost without weakening determinism guarantees.
+When payloads are stored under content-addressed (Merkle-style) schemes, \emph{prefix forks}---Git-style branching of worldlines---avoid duplicating the shared prefix: two worldlines sharing a common prefix need only diverge at the point of difference, with the shared history deduplicated by content addressing.
+
+Finally, we define \emph{wormholes}, which compress a multi-tick segment into a single edge carrying the corresponding sub-payload.
+This is purely a representational device: wormholes do not alter semantics, but allow provenance-preserving compression, checkpointing, and later selective materialisation.
+
+\section{Preliminaries and Standing Assumptions}
+We assume familiarity with recursive metagraphs and WARP state structure, as developed in Papers~I--II.
+We briefly restate the fragments needed for this paper.
+
+\begin{definition}[\textnormal{\WARP{}} state]
+A \emph{\WARP{} state} $U \in \WState$ is a typed open graph skeleton $\skel(U)$ together with recursively attached \WARP{} states over each vertex and edge.
+We write $\WState$ for the class of all such states.
+\end{definition}
+
+\begin{remark}[Skeleton notation]
+We write $\skel(U)$ for the (typed open graph) skeleton underlying the state $U$.
+\end{remark}
+
+We treat the underlying state transitions as instances of double-pushout (DPO) graph rewriting in adhesive categories \cite{EL97,LS08,EEPT06}, but the proofs in this paper only require the abstract, deterministic replay interface of Definition~\ref{def:tick-patch}.
+
+\subsection{Tick patches and deterministic replay}
+\begin{definition}[Tick patch and \textsc{Apply}]\label{def:tick-patch}
+A \emph{tick patch} (short: \emph{patch}) is a finite record $\mu \in \Labels$ such that there is a deterministic partial function
+\[
+\Apply : \WState \times \Labels \rightharpoonup \WState,
+\]
+with $U_{i+1}=\Apply(U_i,\mu_i)$ for each tick in a worldline.
+We say the worldline is \emph{patch-deterministic} if, for each $i$, the successor state is uniquely determined by $(U_i,\mu_i)$ whenever $\Apply(U_i,\mu_i)$ is defined.
+\end{definition}
+
+\begin{remark}[What a patch may contain]\label{rem:patch-contents}
+In implementations aligned with Paper~II, a patch $\mu$ is typically derived from the tick's deterministic choice procedure (scheduler policy, tie-breaking, and commit/abort decisions) and records enough information to replay the tick without repeating the search.
+Concretely, $\mu$ may include a within-tick trace $\rho$ (a poset) witnessing which candidate matches were compatible or conflicting; this paper treats $\rho$ as optional auxiliary data carried \emph{inside} a patch.
+\end{remark}
+
+\begin{remark}[Patch versus Receipt]\label{rem:patch-vs-receipt}
+We distinguish two views of the same underlying artefact:
+\begin{itemize}
+  \item \textbf{Patch (prescriptive view).}  The \emph{minimal witness} for deterministic replay: a compact, versioned record that is \emph{sufficient} to advance the state by exactly one tick via \textsc{Apply}.  This is what gets stored as the boundary artefact.
+  \item \textbf{Receipt (descriptive view).}  The \emph{full causal explanation} of a tick, including the complete tick-event poset $\rho$, all candidate matches that were considered, and the conflict-resolution rationale.  Paper~II defines the receipt as an observational refinement of the tick: it carries strictly more information but produces the same committed successor (Paper~II, Proposition~7.3).
+\end{itemize}
+In short: the \textbf{patch} answers ``what happened?'' while the \textbf{receipt} answers ``why did it happen that way?''  A patch may carry an embedded receipt when full explanatory audit is required, but the holography results of this paper depend only on the patch being \emph{sufficient} in the sense of Remark~\ref{rem:patch-checklist}.
+\end{remark}
+
+\begin{remark}[Tick Patch Sufficiency Checklist]\label{rem:patch-checklist}
+A patch $\mu$ is \emph{sufficient} for deterministic replay of its tick if it fixes, at minimum, the following:
+\begin{itemize}
+  \item \textbf{Rule-pack / policy identifiers:} an identifier (hash, version tag) for the rule-pack, attachment schema, and scheduler policy used for the tick.
+  \item \textbf{Accepted match keys:} a replayable, content-addressed description of the accepted matches (keys, not full re-search), plus any required tie-break metadata.
+  \item \textbf{Attachment deltas:} the exact attachment updates produced by the tick (or an equivalent deterministic recipe).
+  \item \textbf{Commit flag:} a commit/abort (or success/failure) indicator, if the operational semantics admits tick failure or transactional rollback.
+  \item \textbf{Optional trace:} an internal tick trace $\rho$ (poset) sufficient to explain within-tick scheduling, if explanatory replay is required.
+\end{itemize}
+The checklist is a design constraint: holography is only as good as the patch boundary.
+\end{remark}
+
+\section{Provenance Payloads}\label{sec:provenance-payloads}
+\subsection{Boundary encoding}
+\begin{definition}[Provenance payload]\label{def:payload}
+A \emph{provenance payload} is a finite ordered sequence of tick patches
+\[
+P=(\mu_0,\ldots,\mu_{n-1}).
+\]
+Given an initial state $U_0 \in \WState$, the payload defines a (partial) replay by iterating \textsc{Apply}:
+$U_{i+1}=\Apply(U_i,\mu_i)$ whenever defined.
+The payload is linear across ticks; any within-tick structure (e.g.\ a trace poset $\rho$) is contained \emph{inside} each $\mu_i$.
+\end{definition}
+
+\subsection{The payload monoid}\label{sec:payload-monoid}
+The series title ``Worldline \emph{Algebra} for Recursive Provenance'' reflects the fact that provenance payloads carry algebraic structure.  We make this explicit.
+
+\begin{definition}[Payload composition]\label{def:payload-composition}
+Let $P = (\mu_0, \ldots, \mu_{m-1})$ and $Q = (\nu_0, \ldots, \nu_{n-1})$ be provenance payloads.
+Define the \emph{composition} (concatenation)
+\[
+P \cdot Q \;:=\; (\mu_0, \ldots, \mu_{m-1}, \nu_0, \ldots, \nu_{n-1}).
+\]
+Let $\varepsilon := ()$ denote the \emph{empty payload} (the empty sequence).
+\end{definition}
+
+\begin{proposition}[Payload monoid]\label{prop:payload-monoid}
+The set of provenance payloads forms a \emph{monoid} $(\Payload, \cdot, \varepsilon)$:
+\begin{enumerate}
+  \item \textbf{Closure.}  $P \cdot Q$ is a provenance payload whenever $P$ and $Q$ are.
+  \item \textbf{Associativity.}  $(P \cdot Q) \cdot R = P \cdot (Q \cdot R)$ for all payloads $P, Q, R$.
+  \item \textbf{Identity.}  $\varepsilon \cdot P = P = P \cdot \varepsilon$ for all payloads $P$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+By the standard properties of sequence concatenation.  The set of finite sequences over a set $\Labels$ of patches is the free monoid on $\Labels$; composition is concatenation, and the identity is the empty sequence.
+\end{proof}
+
+\begin{remark}[Worldline algebra]
+The payload monoid is the ``algebra'' in the series title.  Worldlines compose: if $(U_0, P)$ replays to $U_k$ and $(U_k, Q)$ replays to $U_n$, then $(U_0, P \cdot Q)$ replays to $U_n$.  This compositionality is essential for wormhole compression (Section~\ref{sec:wormholes}) and for reasoning about payload prefixes and forks (Section~\ref{sec:slicing-forking}).
+\end{remark}
+
+\begin{definition}[Boundary encoding]\label{def:boundary}
+A \emph{boundary encoding} is a pair
+\[
+B=(U_0,P)
+\]
+of an initial state $U_0 \in \WState$ and a provenance payload.
+We write $\Replay(B)$ for the worldline $U_0,\ldots,U_n$ obtained by replaying $P$ from $U_0$ when defined.
+\end{definition}
+
+\subsection{Boundary Transition Records}\label{sec:btr}
+A boundary encoding $(U_0, P)$ is mathematically sufficient for replay, but practical systems require additional structure for indexing, deduplication, checkpointing, and tamper-evidence.
+The \emph{Boundary Transition Record} (BTR) is a concrete packaging format that addresses these engineering requirements.
+
+\begin{definition}[Boundary Transition Record (BTR)]\label{def:btr}
+A \emph{Boundary Transition Record} is a tuple
+\[
+\mathrm{BTR} = (h_{\mathrm{in}},\,h_{\mathrm{out}},\,U_0,\,P,\,t,\,\kappa)
+\]
+where:
+\begin{itemize}
+  \item $h_{\mathrm{in}}$ is a content hash of the input boundary (initial state $U_0 \in \WState$);
+  \item $h_{\mathrm{out}}$ is a content hash of the output boundary (final state $U_n \in \WState$);
+  \item $U_0 \in \WState$ is the initial state;
+  \item $P$ is the provenance payload;
+  \item $t$ is a timestamp or monotone counter;
+  \item $\kappa$ is an authentication tag (e.g.\ a digital signature) binding the record contents.
+\end{itemize}
+\end{definition}
+
+\begin{remark}[Hash and authentication scheme]
+The choice of hashing and authentication scheme is deliberately left abstract.
+Operationally, the useful invariant is that $\kappa$ binds $(h_{\mathrm{in}},U_0,P,h_{\mathrm{out}},t)$ so that any modification is detectable under standard cryptographic assumptions \cite{Mer89}.
+\end{remark}
+
+\paragraph{Engineering implications.}
+The BTR format enables several practical capabilities:
+\begin{itemize}
+  \item \textbf{Content-addressed indexing.}  The hashes $h_{\mathrm{in}}$ and $h_{\mathrm{out}}$ allow BTRs to be indexed and deduplicated by boundary state, independent of the payload contents.
+  \item \textbf{Checkpoint and resume.}  A BTR serves as a self-contained checkpoint: given $h_{\mathrm{in}}$ and the BTR, a verifier can reconstruct the segment and confirm $h_{\mathrm{out}}$.
+  \item \textbf{Tamper-evidence.}  The authentication tag $\kappa$ ensures that any modification to the record is detectable, providing an audit trail for replicated or distributed systems.
+  \item \textbf{Wormhole carrier.}  In Section~\ref{sec:wormholes}, wormholes compress multi-tick segments; a BTR is a natural carrier for the compressed boundary data.
+\end{itemize}
+
+\subsection{The provenance graph \texorpdfstring{$\mathbb{P}$}{P}}
+Tick patches are assumed to expose (or induce) two finite sets:
+the \emph{inputs} $\In(\mu)$ they read and the \emph{outputs} $\Out(\mu)$ they write/produce.
+
+\begin{definition}[Provenance graph]\label{def:provgraph}
+Given a replayable payload $P=(\mu_0,\ldots,\mu_{n-1})$, define the \emph{provenance graph}
+\[
+\mathbb{P}=(V,E)
+\]
+as the directed graph with vertices $V$ the values occurring in the replay, and an edge $v \to w$ iff there exists $i$ such that $v \in \In(\mu_i)$ and $w \in \Out(\mu_i)$.
+\end{definition}
+
+We associate to each edge $v \to w$ the \emph{tick index} $\tick(v \to w) := i$ of the patch that witnesses the dependency.
+
+\paragraph{PROV mapping.}
+A minimal correspondence to W3C PROV is as follows: each tick patch $\mu$ is a PROV \emph{Activity}; elements of $\In(\mu)$ are \emph{Entities} \texttt{used} by that activity; elements of $\Out(\mu)$ are \emph{Entities} \texttt{generatedBy} that activity.
+Edges $v\to w$ in $\mathbb{P}$ witness a \texttt{used}/\texttt{generatedBy} chain through the shared activity \cite{GKT07,SPG05}.
+
+\begin{definition}[Derivation graph]\label{def:derivationgraph}
+For any value $v\in V$, define its \emph{derivation graph} $D(v)\subseteq \mathbb{P}$ as the induced subgraph on the set of vertices that can reach $v$ by a directed path in $\mathbb{P}$ (including $v$ itself).
+\end{definition}
+
+\begin{proposition}[Finiteness and acyclicity of $D(v)$]\label{prop:dv-finite-acyclic}
+For any value $v$ in a replayable worldline, the derivation graph $D(v)$ is finite and acyclic.
+\end{proposition}
+
+\begin{proof}
+\emph{Finiteness.}  The payload $P = (\mu_0, \ldots, \mu_{n-1})$ is finite, and each patch $\mu_i$ has finite input and output sets $\In(\mu_i)$ and $\Out(\mu_i)$.  The vertex set of $\mathbb{P}$ is therefore
+\[
+V = V_0 \cup \bigcup_{i=0}^{n-1} \Out(\mu_i),
+\]
+a finite union of finite sets, where $V_0$ are the values in the initial state $U_0$.  Since $D(v) \subseteq \mathbb{P}$, the vertex set of $D(v)$ is a subset of $V$ and hence finite.
+
+\emph{Acyclicity.}  Suppose, for contradiction, that $D(v)$ contains a directed cycle $w_0 \to w_1 \to \cdots \to w_k = w_0$ with $k \geq 1$.  For each edge $w_j \to w_{j+1}$, there exists a tick index $i_j$ such that $w_j \in \In(\mu_{i_j})$ and $w_{j+1} \in \Out(\mu_{i_j})$.  In a deterministic worldline, a value $w_{j+1}$ can only be produced \emph{after} all its inputs exist; in particular, if $w_j$ is produced at tick $t_j$, then $i_j \geq t_j$.  Furthermore, since $w_{j+1}$ is produced by $\mu_{i_j}$, we have $t_{j+1} = i_j \geq t_j$.  Traversing the cycle yields $t_0 \leq t_1 \leq \cdots \leq t_k = t_0$, so all inequalities are equalities.  But then $w_0$ and $w_1$ are both produced at the same tick $i_0$, with $w_0 \in \In(\mu_{i_0})$ and $w_1 \in \Out(\mu_{i_0})$.  This means $w_0$ must already exist as an input to $\mu_{i_0}$, yet by the cycle assumption $w_0 = w_k$ would also be produced in the future---a contradiction to the single-producer property of backward provenance completeness.
+
+Therefore $D(v)$ is acyclic.
+\end{proof}
+
+\subsection{Backward provenance completeness}
+\begin{definition}[Backward provenance completeness]\label{def:bpcompleteness}
+A payload $P$ is \emph{backward provenance complete} if every value produced during replay has exactly one producing patch:
+for each $w \in V \setminus V_0$, there exists a unique index $i$ such that $w \in \Out(\mu_i)$,
+where $V_0$ are the values present in the initial state $U_0$.
+\end{definition}
+
+\begin{theorem}[Backward provenance completeness]\label{thm:bpcomplete}
+If each tick patch produces a disjoint set of new values (i.e.\ $\Out(\mu_i)\cap \Out(\mu_j)=\varnothing$ for $i\neq j$), then the payload is backward provenance complete.
+\end{theorem}
+
+\begin{proof}
+We proceed by strong induction on the \emph{depth} of the derivation graph $D(w)$ for each produced value $w \in V \setminus V_0$.
+
+\textbf{Base case (depth 0).}  Suppose $w$ has depth $0$ in its derivation graph, meaning no edges enter $w$ (equivalently, $w$ has no dependencies in $\mathbb{P}$).  Then $w$ must either be in $V_0$ (initial) or be produced by some patch $\mu_i$ with $\In(\mu_i) \cap (V \setminus V_0) = \varnothing$ (i.e., all inputs are initial values).  Since $w \notin V_0$ by assumption, $w \in \Out(\mu_i)$ for some $i$.  By the disjointness hypothesis, $w \notin \Out(\mu_j)$ for any $j \neq i$.  Hence $w$ has a unique producer.
+
+\textbf{Inductive step.}  Suppose the claim holds for all values $w'$ with $\mathrm{depth}(D(w')) < k$.  Let $w$ be a produced value with $\mathrm{depth}(D(w)) = k \geq 1$.  Then $w \in \Out(\mu_i)$ for some tick $i$; by disjointness, $w \notin \Out(\mu_j)$ for $j \neq i$.
+
+It remains to show existence.  Since $w$ appears in the replay, $w$ is either initial (excluded by assumption) or is produced by some patch.  The edges entering $w$ in $\mathbb{P}$ witness the inputs to the producing patch.  Each such input $x \in \In(\mu_i)$ satisfies $\mathrm{depth}(D(x)) < k$ (since $D(x) \subsetneq D(w)$), so by the induction hypothesis, $x$ has a unique producer (or is initial).  The deterministic replay semantics then guarantees that $\mu_i$ produces $w$ deterministically from its inputs.
+
+Therefore, every produced value has exactly one producing patch, and the payload is backward provenance complete.
+\end{proof}
+
+\section{Computational Holography}\label{sec:holography}
+\subsection{Reconstruction}\label{sec:reconstruction}
+\begin{definition}[Reconstruction]\label{def:reconstruction}
+Given a boundary encoding $B=(U_0,P)$, the \emph{reconstruction} of $B$ is the (partial) worldline $\Replay(B)=U_0,\ldots,U_n$ obtained by iterated application of $\Apply$ along $P$.
+\end{definition}
+
+\begin{theorem}[Computational holography]\label{thm:holography}
+Let $B=(U_0,P)$ be a boundary encoding and assume replay is defined for all ticks.
+Then $\Replay(B)$ is uniquely determined by $B$.
+In particular, the interior derivation volume $U_0\Rightarrow^* U_n$ is encoded by the boundary $(U_0,P)$.
+\end{theorem}
+
+\begin{proof}
+By Definition~\ref{def:tick-patch}, each successor state $U_{i+1}$ is uniquely determined by $(U_i,\mu_i)$ whenever \textsc{Apply} is defined.
+Induction on $i$ yields uniqueness of the full replay.
+\end{proof}
+
+\begin{remark}[Anti-tautology]\label{rem:anti-tautology}
+The statement is not ``logs exist, therefore replay exists''.
+The boundary only becomes information-complete when patches are designed to be \emph{sufficient} and \emph{stable} under replay: they must eliminate ambiguity (tie-breaking, policy choice) and avoid implicit dependence on ambient state that is not part of the declared patch boundary.
+\end{remark}
+
+\paragraph{Engineering implication.}
+Treat the patch format $\mu$ as a versioned, testable interface: if two implementations agree on \textsc{Apply} and on what a patch must contain (Remark~\ref{rem:patch-checklist}), then they can replay and audit each other's executions from boundary artefacts alone, relative to a shared \textsc{Apply} semantics and patch specification---without sharing the interior volume.
+
+\begin{figure}[ht]
+\centering
+\AIONDiagramHolography
+\caption{Holography: the interior derivation volume (bulk) is recoverable from the boundary data $(U_0,P)$.}
+\label{fig:holography}
+\end{figure}
+
+\subsection{Why ``holography'' is more than metaphor}\label{sec:why-holography}
+\paragraph{Compactness.}
+A bulk execution is a high-volume object (states, intermediate matches, and scheduling choices), whereas a boundary payload is a low-dimensional summary: a linear sequence of patches.
+The formal content is that the boundary is \emph{sufficient} for reconstruction under determinism and patch sufficiency, so one can trade storage of the bulk for storage of the boundary.
+
+\paragraph{Description length intuition (disciplined).}
+From a description-length perspective, the payload is a compressed description of the interior computation relative to a fixed interpreter (\textsc{Apply} plus the rule-pack).
+We do not claim optimality: the payload need not be Kolmogorov-minimal, but it is often dramatically shorter than a full interior trace and, crucially, remains executable.
+
+\paragraph{A cautious AdS/CFT comparison.}
+The analogy to AdS/CFT is structural: a lower-dimensional boundary encoding determines a higher-dimensional bulk history.
+Unlike AdS/CFT, nothing here relies on physics, geometry, or dual field theories; the ``duality'' is purely computational and conditional on determinism plus patch sufficiency.
+The value of the analogy is explanatory, not a claim of physical equivalence \cite{Suss95,Mal98}.
+
+
+\section{Slicing and Partial Materialisation}\label{sec:slicing-forking}
+Holography establishes that the full interior is recoverable from the boundary.
+In practice, one often requires only a \emph{slice} of the bulk---the causal cone for a specific output value---or wishes to \emph{fork} a worldline at a shared prefix.
+This section develops both capabilities.
+
+\subsection{Slice payloads}
+\begin{definition}[Slice payload]\label{def:slice-payload}
+Fix a replayable boundary encoding $(U_0,P)$ and let $v$ be a value occurring in the final state.
+Let $I(v)\subseteq \{0,\ldots,n-1\}$ be the set of tick indices whose patches contribute to $D(v)$, i.e.\ those $i$ for which $\Out(\mu_i)$ contains some vertex of $D(v)$.
+Define the \emph{slice payload}
+\[
+P\!\restriction_{D(v)} := (\mu_i)_{i\in I(v)}\quad\text{in increasing index order.}
+\]
+\end{definition}
+
+\begin{theorem}[Partial materialisation by slicing]\label{thm:slicing}
+Assume:
+\begin{enumerate}
+  \item (\textbf{Footprint completeness}) For each patch $\mu$, \textup{\textsc{Apply}} depends only on the restriction of the current state to $\In(\mu)$ and on the patch contents itself.
+  \item (\textbf{No hidden writes}) \textup{\textsc{Apply}} affects only values in $\Out(\mu)$ (or, equivalently, any effect on future applicability is mediated through declared outputs).
+  \item The payload is backward provenance complete (Definition~\ref{def:bpcompleteness}).
+\end{enumerate}
+Then, for any value $v$ in the final state, replaying the slice payload $P\!\restriction_{D(v)}$ from $U_0$ reconstructs $v$ (and its derivation graph $D(v)$) without materialising the rest of the bulk.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+By backward provenance completeness, every non-initial value has a unique producing patch, so $D(v)$ determines a unique set of producing patches.
+Assumption~(1) ensures each patch in the slice is applicable once its declared inputs have been produced; Assumption~(2) ensures that omitted patches cannot influence those inputs except through outputs that would then belong to $D(v)$.
+Induction over the slice order shows that all vertices in $D(v)$, and in particular $v$, are produced with the same values as in the full replay.
+A full proof is given in Appendix~\ref{app:slicing-proof}.
+\end{proof}
+
+\paragraph{Engineering implication.}
+When a consumer only needs to verify a particular output value (or small set of values), the producer can ship the slice payload $P\!\restriction_{D(v)}$ (and the required initial boundary values) instead of the full payload, reducing bandwidth and verification cost without weakening determinism assumptions.
+
+\begin{figure}[ht]
+\centering
+\AIONDiagramSlicing
+\caption{Slicing: a value $v$ depends on a backward causal cone inside the full derivation volume. The slice payload materialises only this cone.}
+\label{fig:slicing}
+\end{figure}
+
+\subsection{Prefix forks}\label{sec:prefix-forks}
+Under content-addressed (Merkle-style) storage of provenance payloads, \emph{branching avoids duplicating the shared prefix}.
+Two worldlines that share a common prefix need only store the shared portion once; divergence occurs only at the point of difference.
+
+\begin{definition}[Prefix and fork]\label{def:prefix-fork}
+Let $P = (\mu_0, \ldots, \mu_{n-1})$ and $Q = (\mu_0, \ldots, \mu_{k-1}, \nu_k, \ldots, \nu_{m-1})$ be two payloads that agree on their first $k$ patches.
+We say $P$ and $Q$ \emph{share the prefix} $(\mu_0, \ldots, \mu_{k-1})$ and \emph{fork at tick $k$}.
+\end{definition}
+
+\begin{proposition}[Prefix-deduplicated branching]\label{prop:cheap-branching}
+If $P$ and $Q$ share a prefix of length $k$, then:
+\begin{enumerate}
+  \item The worldlines $\Replay(U_0, P)$ and $\Replay(U_0, Q)$ agree on states $U_0, \ldots, U_k$.
+  \item Under content-addressed storage, the shared prefix is stored once; only the divergent suffixes require additional space.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+Statement (1) follows directly from the determinism of \textsc{Apply}: the first $k$ patches are identical, so the resulting states are identical.
+Statement (2) is a standard property of content-addressed (Merkle) storage: identical content hashes to the same address and is deduplicated automatically.
+\end{proof}
+
+\paragraph{Git-style branching.}
+The payload monoid (Proposition~\ref{prop:payload-monoid}) combined with content-addressed storage yields a branching model analogous to Git:
+\begin{itemize}
+  \item A \emph{branch} is a payload suffix starting from a shared commit (state).
+  \item \emph{Forking} creates a new suffix from an existing prefix without duplicating the shared prefix under content-addressed storage.
+  \item \emph{Merging} (when semantically meaningful) is payload concatenation, subject to the constraint that the final state of one branch must match the initial state expected by the next.
+\end{itemize}
+This structure is particularly valuable for exploratory computation, hypothesis testing, and ``what-if'' analysis: one can fork a worldline, explore an alternative, and later compare or merge results without duplicating the shared history.
+
+\begin{figure}[ht]
+\centering
+\AIONDiagramForkAndWormhole
+\caption{A shared prefix (optionally compressed as a wormhole) followed by a fork at the next tick. The payloads $P = (\mu_0, \mu_1, \mu_2)$ and $Q = (\mu_0, \mu_1, \mu_2')$ share the prefix $(\mu_0, \mu_1)$ and diverge at tick~2.}
+\label{fig:fork}
+\end{figure}
+
+
+\section{Wormholes}\label{sec:wormholes}
+Wormholes are provenance-preserving compression edges: they collapse a multi-tick segment into a single edge carrying the corresponding sub-payload.
+
+\begin{definition}[Wormhole boundary]\label{def:wormholeboundary}
+Given a worldline segment $U_i \Rightarrow^k U_{i+k}$ induced by a sub-payload
+\[
+P_{i:k}=(\mu_i,\ldots,\mu_{i+k-1}),
+\]
+define the \emph{wormhole boundary} of the segment to be
+\[
+W(U_i,U_{i+k}) := P_{i:k}.
+\]
+\end{definition}
+
+\begin{definition}[Wormhole edge]\label{def:wormholeedge}
+A \emph{wormhole edge} is a triple
+\[
+e = (U_i,\,W(U_i,U_{i+k}),\,U_{i+k})
+\]
+which represents the compressed $k$-tick transition $U_i \Rightarrow^k U_{i+k}$.
+\end{definition}
+
+\begin{remark}
+A wormhole edge is semantically redundant but operationally useful: it provides a single handle for indexing, checkpointing, and replication of a verified segment.
+In combination with BTRs (Section~\ref{sec:btr}), wormholes serve as convenient carriers for partial materialisations and audit proofs.
+\end{remark}
+
+\begin{remark}[Wormholes and the payload monoid]
+The payload monoid (Proposition~\ref{prop:payload-monoid}) makes wormhole composition well-behaved.  If $P_{i:k}$ and $P_{i+k:\ell}$ are the payloads for two consecutive wormholes, their concatenation $P_{i:k} \cdot P_{i+k:\ell} = P_{i:k+\ell}$ is the payload for the combined wormhole.  This associativity ensures that nested or chained wormhole compression is semantically transparent.
+\end{remark}
+
+\begin{remark}[Wormholes and prefix forks]
+Wormholes interact naturally with prefix forks (Section~\ref{sec:prefix-forks}).
+A shared prefix can be compressed into a single wormhole edge; subsequent forks then attach to the wormhole's output state.
+Under content-addressed storage, this combination supports shared-prefix deduplication for worldline families that share common ancestry, as illustrated in Figure~\ref{fig:fork}.
+\end{remark}
+
+
+\section{Discussion}\label{sec:discussion}
+\subsection{Summary of contributions}
+This paper has established computational holography for deterministic WARP worldlines: the interior derivation volume is recoverable from the boundary encoding $(U_0, P)$.
+We introduced Boundary Transition Records (BTRs) as a concrete, tamper-evident packaging format, developed slicing for partial materialisation, showed that prefix forks support Git-style branching via shared-prefix deduplication under content-addressed storage, and defined wormholes for provenance-preserving compression.
+
+\subsection{Security posture}
+Payloads are \emph{tamper-evident} (not tamper-proof) when tick patches are content-addressed (e.g.\ via collision-resistant hashing) \cite{Mer89} and authenticated under a key held by the producer.
+Additionally, the authentication should bind the patch order (e.g.\ by chaining).
+The BTR format (Section~\ref{sec:btr}) provides a concrete instantiation of this security model.
+
+\subsection{Relation to version control}
+The combination of the payload monoid, content-addressed storage, and prefix forks yields a structure closely analogous to Git's commit graph.
+This is not coincidental: both systems track causal history via content-addressed chaining.
+The difference is that WARP worldlines carry full computational semantics (deterministic replay via \textsc{Apply}), not just file snapshots.
+This is orthogonal but interoperable with version control workflows for computational artefacts.
+
+\subsection{Limitations and future work}
+Several directions remain for future development:
+\begin{itemize}
+  \item \textbf{Merging.}  While forking can share storage under content-addressed schemes, \emph{merging} divergent worldlines requires semantic reconciliation.  This paper does not develop merge semantics; doing so would require additional structure on the state space.
+  \item \textbf{Garbage collection.}  Long-running systems may accumulate large payloads.  Identifying which historical segments can be safely discarded (or compressed beyond recovery) is an engineering concern not addressed here.
+  \item \textbf{Distributed coordination.}  The BTR format supports replication and audit, but does not specify consensus protocols for distributed worldlines.  This is deferred to future work.
+\end{itemize}
+
+
+\section{Notation Summary and Glossary}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Symbol & Meaning \\
+\midrule
+$U_i$ & state at tick $i$ ($U_i \in \WState$) \\
+$\WState$ & class/category of states \\
+$\Labels$ & space of tick patches (patch records) \\
+$\Apply(U,\mu)$ & deterministic tick application (partial) \\
+$\mu_i$ & tick patch (patch) witnessing $U_i \to U_{i+1}$ \\
+$\rho$ & optional within-tick trace (poset) carried inside $\mu$ \\
+$P=(\mu_0,\ldots,\mu_{n-1})$ & provenance payload (ordered patch sequence) \\
+$P \cdot Q$ & payload composition (concatenation) \\
+$\varepsilon$ & empty payload (identity element) \\
+$(\Payload, \cdot, \varepsilon)$ & payload monoid \\
+$B=(U_0,P)$ & boundary encoding \\
+$\mathrm{BTR}$ & Boundary Transition Record \\
+$h_{\mathrm{in}}$ & content hash of the input boundary $U_0$ \\
+$h_{\mathrm{out}}$ & content hash of the output boundary $U_n$ \\
+$t$ & timestamp or monotone counter \\
+$\kappa$ & authentication tag binding BTR contents \\
+$\mathbb{P}$ & provenance graph induced by $(P,\In,\Out)$ \\
+$V$ & vertex set (values) of $\mathbb{P}$ \\
+$E$ & edge set of $\mathbb{P}$ \\
+$V_0$ & values present in the initial state $U_0$ \\
+$D(v)$ & derivation graph (backward cone of $v$ in $\mathbb{P}$) \\
+$I(v)$ & tick indices whose patches contribute to $D(v)$ \\
+$\tick(e)$ & tick index of edge $e$ in $\mathbb{P}$ \\
+$\In(\mu),\Out(\mu)$ & declared inputs/outputs of a patch \\
+$P_{i:k}$ & sub-payload $(\mu_i,\ldots,\mu_{i+k-1})$ \\
+$P\!\restriction_{D(v)}$ & slice payload for $v$ \\
+$W(U_i,U_{i+k})$ & wormhole boundary for the $k$-tick segment \\
+$e=(U_i,W,U_{i+k})$ & wormhole edge compressing a segment \\
+$\Replay(B)$ (or $\Replay(U_0,P)$) & deterministic replay of payload $P$ from initial state $U_0$ \\
+$\skel(U)$ & skeleton component of state $U$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Glossary.}
+\begin{description}
+  \item[\textnormal{\WARP{}} state] A typed open graph skeleton with recursively attached \WARP{} states over each vertex and edge (Paper~I).
+  \item[$\WState$] The class (category) of all \WARP{} states (Paper~II).
+  \item[Tick patch (patch)] A finite, versioned record sufficient to deterministically advance the state by one tick.  The prescriptive, minimal boundary artefact.
+  \item[Receipt] The full causal explanation of a tick, including the tick-event poset (Paper~II).  The descriptive, explanatory view.
+  \item[Provenance payload] A linear sequence of patches over consecutive ticks.
+  \item[Payload monoid] The algebraic structure $(\Payload, \cdot, \varepsilon)$ where composition is concatenation.
+  \item[Boundary encoding] The pair $(U_0,P)$: initial state plus payload.
+  \item[Boundary Transition Record (BTR)] A tamper-evident package containing boundary hashes, initial state, payload, timestamp, and authentication tag.
+  \item[Provenance graph] The dependency graph induced by patch inputs/outputs across a replay.
+  \item[Derivation graph] The backward causal cone $D(v)$ of a value $v$ within the provenance graph.
+  \item[Computational holography] The principle that the interior derivation volume is recoverable from boundary data under determinism and patch sufficiency.
+  \item[Slicing / partial materialisation] Constructing a smaller payload that materialises only the dependencies of a target value.
+  \item[Prefix fork] A divergence point where two worldlines share a common prefix and branch at a subsequent tick.
+  \item[Wormhole] A compressed edge representing a multi-tick segment, labelled by the corresponding sub-payload.
+\end{description}
+
+\appendix
+
+\section{Worked Example: Three Ticks and a Wormhole}\label{app:worked-example}
+We give a minimal example illustrating a three-tick payload and wormhole compression, using concrete numeric values to ground the concepts.
+
+Consider a simple accumulator computation: the initial state $U_0$ contains a single value $\mathtt{sum} = 0$.
+Each tick reads the current sum and an input number, then produces a new sum.
+The worldline $U_0 \Rightarrow U_1 \Rightarrow U_2 \Rightarrow U_3$ has payload $P=(\mu_0,\mu_1,\mu_2)$ where:
+\begin{itemize}
+  \item $\mu_0$: read $\mathtt{sum}_0 = 0$ and input $5$; produce $\mathtt{sum}_1 = 5$.
+  \item $\mu_1$: read $\mathtt{sum}_1 = 5$ and input $3$; produce $\mathtt{sum}_2 = 8$.
+  \item $\mu_2$: read $\mathtt{sum}_2 = 8$ and input $7$; produce $\mathtt{sum}_3 = 15$.
+\end{itemize}
+The declared inputs and outputs are:
+\[
+\begin{array}{rcl}
+\In(\mu_0)=\{\mathtt{sum}_0, 5\}, & \Out(\mu_0)=\{\mathtt{sum}_1\}, \\
+\In(\mu_1)=\{\mathtt{sum}_1, 3\}, & \Out(\mu_1)=\{\mathtt{sum}_2\}, \\
+\In(\mu_2)=\{\mathtt{sum}_2, 7\}, & \Out(\mu_2)=\{\mathtt{sum}_3\}.
+\end{array}
+\]
+
+\paragraph{Provenance graph.}
+The provenance graph $\mathbb{P}$ contains edges witnessing the data flow:
+\[
+\mathtt{sum}_0 \to \mathtt{sum}_1 \to \mathtt{sum}_2 \to \mathtt{sum}_3.
+\]
+Each input constant ($5$, $3$, $7$) also has an edge to its respective output sum.
+The derivation graph $D(\mathtt{sum}_3)$ contains all these dependencies---the full causal cone of the final sum.
+
+\paragraph{Slicing.}
+To verify only $\mathtt{sum}_3 = 15$, a consumer needs only the slice payload $P\!\restriction_{D(\mathtt{sum}_3)}$, which in this case is the full payload since every patch contributes to the final sum.
+If the computation had parallel branches (e.g.\ independent computations merged at the end), slicing would select only the relevant branch.
+
+\paragraph{Wormhole compression.}
+The prefix segment $U_0\Rightarrow^2 U_2$ (accumulating $0 \to 5 \to 8$) can be represented as a single wormhole edge labelled by $P_{0:2}=(\mu_0,\mu_1)$.
+A verifier can expand the wormhole to check intermediate states, or treat it as a black box whose boundary hashes match.
+This is particularly useful for checkpointing: store the compressed wormhole, and expand only when auditing a specific segment.
+
+\section{Full Proof of Theorem~\ref{thm:slicing}}\label{app:slicing-proof}
+We give a disciplined proof under the assumptions of Theorem~\ref{thm:slicing}.
+
+\begin{proof}[Full proof]
+Let the full replay under $P$ produce worldline $U_0,\ldots,U_n$ and let $v$ be a value in $U_n$.
+Write $P\!\restriction_{D(v)}=(\mu_{i_0},\ldots,\mu_{i_m})$ with $i_0<\cdots<i_m$.
+
+We show by induction on $j$ that, after replaying $(\mu_{i_0},\ldots,\mu_{i_j})$ from $U_0$, all values in $D(v)$ that are produced by patches in $\{\mu_{i_0},\ldots,\mu_{i_j}\}$ agree with their values in the full replay.
+
+Base case $j=0$.
+Every input in $\In(\mu_{i_0})$ is either in the initial boundary $U_0$ or is produced by an earlier patch.
+If it were produced by an earlier patch, backward provenance completeness would place that producing patch in the slice, contradicting minimality of $i_0$.
+Hence $\In(\mu_{i_0})\subseteq U_0$, so by footprint completeness the applicability and result of applying $\mu_{i_0}$ are determined by $U_0$ and $\mu_{i_0}$ and match the full replay.
+
+Inductive step.
+Assume the claim holds for $j-1$.
+Consider $\mu_{i_j}$.
+For any $x\in \In(\mu_{i_j})$, either $x\in U_0$ or $x$ is produced by some patch in the full replay.
+If $x$ is produced, backward provenance completeness gives a unique producing patch, and by definition of $D(v)$ that producer lies on a path to $v$, so its index must lie in $I(v)$ and hence appears among $i_0,\ldots,i_{j-1}$.
+By the induction hypothesis, $x$ agrees with the full replay at the moment $\mu_{i_j}$ is applied in the sliced replay.
+Now footprint completeness implies that \textsc{Apply} of $\mu_{i_j}$ depends only on the (agreeing) inputs and the patch itself, yielding the same outputs as the full replay.
+No hidden writes ensures omitted patches cannot perturb the inputs to $\mu_{i_j}$ except via outputs that would then be in $D(v)$, which we have already accounted for.
+
+Thus all vertices of $D(v)$, and in particular $v$, are reconstructed by the sliced replay.
+\end{proof}
+
+\cleardoublepage
+
+\bibliographystyle{alpha}
+\bibliography{refs}
+
+\end{document}

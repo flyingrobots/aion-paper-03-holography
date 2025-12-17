@@ -1,0 +1,45 @@
+{
+  "title": "WARP Graphs: Computational Holography & Provenance Payloads",
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "access_right": "open",
+  "language": "eng",
+  "creators": [
+    {
+      "name": "Ross, James",
+      "affiliation": "Independent Researcher",
+      "orcid": "0009-0006-0025-7801"
+    }
+  ],
+  "description": "Building on the state algebra of Paper I and the deterministic tick semantics of Paper II, this paper formalises computational holography for deterministic WARP worldlines: the interior derivation volume is recoverable from a compact boundary representation.\n\nWe take the boundary artefact to be an initial state together with a provenance payload P=(mu_0,...,mu_{n-1}), an ordered sequence of tick patches sufficient for deterministic replay. We define the induced provenance graph, prove backward provenance completeness, and show that the boundary encoding (U0,P) uniquely reconstructs the interior computation (up to the series' notion of state isomorphism).\n\nWe introduce Boundary Transition Records (BTRs) as a concrete, tamper-evident packaging format for boundary data, then develop slicing (partial materialisation of the causal cone required for a target value), prefix forks (shared-prefix branching under content-addressed storage), and wormholes (single edges that compress multi-tick segments while preserving full provenance).",
+  "license": "cc-by-4.0",
+  "keywords": [
+    "AIΩN",
+    "AIΩN Foundations",
+    "WARP graphs",
+    "provenance",
+    "provenance payloads",
+    "deterministic replay",
+    "computational holography",
+    "boundary encoding",
+    "Boundary Transition Record",
+    "BTR",
+    "slicing",
+    "partial materialisation",
+    "prefix forks",
+    "wormholes",
+    "content addressing",
+    "Merkle",
+    "graph rewriting",
+    "algebraic graph transformation",
+    "adhesive categories",
+    "category theory"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/flyingrobots/aion",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    }
+  ]
+}
